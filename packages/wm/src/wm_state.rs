@@ -16,7 +16,7 @@ use wm_platform::{NativeWindowWindowsExt, OpacityValue, WindowId};
 use crate::{
   commands::{
     container::set_focused_descendant,
-    general::platform_sync,
+    general::{platform_sync, restore_layout},
     monitor::{add_monitor, move_bounded_workspaces_to_new_monitor},
     window::{manage_window, unmanage_window},
   },
@@ -25,6 +25,7 @@ use crate::{
     WindowContainer, Workspace, WorkspaceTarget,
   },
   pending_sync::PendingSync,
+  saved_layout::{write_layout, SavedLayout},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
 };
@@ -106,6 +107,9 @@ pub struct WmState {
   #[cfg(target_os = "windows")]
   pub windows_left_cloaked: HashSet<WindowId>,
 
+  /// The layout as last saved, to skip saving it again unchanged.
+  saved_layout_json: Option<String>,
+
   /// Whether the initial state has been populated.
   has_initialized: bool,
 
@@ -141,6 +145,7 @@ impl WmState {
       windows_marked_fullscreen: HashSet::new(),
       #[cfg(target_os = "windows")]
       windows_left_cloaked: HashSet::new(),
+      saved_layout_json: None,
       has_initialized: false,
       event_tx,
       exit_tx,
@@ -170,9 +175,38 @@ impl WmState {
 
     // Manage windows in reverse z-order (bottom to top). This helps to
     // preserve the original stacking order.
-    for native_window in
-      self.dispatcher.visible_windows()?.into_iter().rev()
-    {
+    let native_windows = self
+      .dispatcher
+      .visible_windows()?
+      .into_iter()
+      .rev()
+      .collect::<Vec<_>>();
+
+    // A restart keeps the windows open, so put the ones the last run of
+    // the WM held back where it had them. The rest are managed as new.
+    let (native_windows, restored_focus) = match SavedLayout::load() {
+      Some(layout) => {
+        match restore_layout(&layout, native_windows.clone(), self, config)
+        {
+          Ok(restored) => restored,
+          Err(err) => {
+            // A failed restore must not leave windows unmanaged, nor
+            // the desktop without a WM.
+            warn!("Failed to restore the saved layout: {err:?}");
+
+            let unmanaged = native_windows
+              .into_iter()
+              .filter(|native| self.window_from_native(native).is_none())
+              .collect();
+
+            (unmanaged, None)
+          }
+        }
+      }
+      None => (native_windows, None),
+    };
+
+    for native_window in native_windows {
       let nearest_workspace = self
         .nearest_monitor(&native_window)
         .and_then(|m| m.displayed_workspace());
@@ -187,9 +221,9 @@ impl WmState {
       }
     }
 
-    let container_to_focus = self
-      .window_from_native(&focused_window)
-      .map(Into::into)
+    let container_to_focus = restored_focus
+      .filter(|container| !container.is_detached())
+      .or_else(|| self.window_from_native(&focused_window).map(Into::into))
       .or_else(|| self.windows().pop().map(Into::into))
       .or_else(|| self.workspaces().pop().map(Into::into))
       .context("Failed to get container to focus.")?;
@@ -629,6 +663,31 @@ impl WmState {
   /// windows in WM state.
   ///
   /// See: <https://github.com/glzr-io/glazewm/issues/1219>
+  /// Saves the layout for the next start of the WM to restore, unless it
+  /// is unchanged since it was last saved. A layout that can't be saved
+  /// is reported, and doesn't stop the WM.
+  pub fn save_layout(&mut self) {
+    let json = match serde_json::to_string(&SavedLayout::capture(self)) {
+      Ok(json) => json,
+      Err(err) => {
+        warn!("Failed to serialize the layout: {err}");
+        return;
+      }
+    };
+
+    if self.saved_layout_json.as_ref() == Some(&json) {
+      return;
+    }
+
+    if let Err(err) = write_layout(&json) {
+      warn!("Failed to save the layout: {err:?}");
+    }
+
+    // Not retried until the layout changes, so that a file that can't be
+    // written isn't reported on every sync.
+    self.saved_layout_json = Some(json);
+  }
+
   pub fn cleanup_invalid_windows(&mut self) -> anyhow::Result<()> {
     let invalid_windows = self
       .windows()

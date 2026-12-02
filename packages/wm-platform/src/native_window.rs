@@ -57,6 +57,21 @@ pub trait NativeWindowWindowsExt {
   /// This method is only available on Windows.
   fn class_name(&self) -> crate::Result<String>;
 
+  /// Gets the ID of the window's process and the time the process
+  /// started, as a `FILETIME` count. Together they name one process:
+  /// Windows reuses a process ID once its process has exited, but the
+  /// next process to get it started later.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the window no longer exists, or if its process
+  /// can't be opened or queried for its start time.
+  ///
+  /// # Platform-specific
+  ///
+  /// This method is only available on Windows.
+  fn process_identity(&self) -> crate::Result<(u32, u64)>;
+
   /// Gets the window's frame, including the window's shadow borders.
   ///
   /// # Errors
@@ -335,6 +350,10 @@ impl NativeWindowWindowsExt for NativeWindow {
 
   fn class_name(&self) -> crate::Result<String> {
     self.inner.class_name()
+  }
+
+  fn process_identity(&self) -> crate::Result<(u32, u64)> {
+    self.inner.process_identity()
   }
 
   fn frame_with_shadows(&self) -> crate::Result<Rect> {

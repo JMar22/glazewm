@@ -12,6 +12,7 @@ use crate::{
     Container, Monitor, NativeWindowProperties, NonTilingWindow,
     TilingWindow, WindowContainer, WindowInit,
   },
+  saved_layout::{done_rules, SavedWindow},
   traits::{CommonGetters, PositionGetters, WindowGetters},
   user_config::UserConfig,
   wm_state::WmState,
@@ -82,6 +83,87 @@ pub fn manage_window(
   }
 
   Ok(())
+}
+
+/// Manages a window that was open when the WM last ran, in the place and
+/// state it had then. A tiling window is attached to `tiling_parent`, and
+/// any other to that parent's workspace.
+///
+/// Window rules are not run here: the caller runs them once the whole
+/// layout is back, and the rules the window already ran are marked done.
+///
+/// Returns `None` if the window can no longer be managed.
+pub fn restore_window(
+  native_window: NativeWindow,
+  saved: &SavedWindow,
+  tiling_parent: &Container,
+  state: &WmState,
+  config: &UserConfig,
+) -> anyhow::Result<Option<WindowContainer>> {
+  let Some(native_properties) =
+    check_is_manageable(&native_window).unwrap_or(None)
+  else {
+    return Ok(None);
+  };
+
+  let nearest_monitor = state
+    .nearest_monitor(&native_window)
+    .context("No nearest monitor.")?;
+
+  // The window may have been minimized or restored while no WM was
+  // running. Its native state wins over the saved one.
+  let is_minimized = native_properties.is_minimized;
+  let (window_state, prev_state) =
+    if is_minimized == (saved.state == WindowState::Minimized) {
+      (saved.state.clone(), saved.prev_state.clone())
+    } else if is_minimized {
+      (WindowState::Minimized, Some(saved.state.clone()))
+    } else {
+      let restored_state = saved.prev_state.clone().unwrap_or_else(|| {
+        WindowState::default_from_config(&config.value)
+      });
+
+      (restored_state, None)
+    };
+
+  let init = WindowInit {
+    id: None,
+    native: native_window,
+    properties: native_properties,
+    prev_state,
+    border_delta: RectDelta::zero(),
+    floating_placement: saved.floating_placement.clone(),
+    has_custom_floating_placement: saved.has_custom_floating_placement,
+    done_window_rules: done_rules(
+      &saved.done_window_rules,
+      &config.value.window_rules,
+    ),
+    active_drag: None,
+  };
+
+  let (window, target_parent): (WindowContainer, Container) =
+    match window_state {
+      WindowState::Tiling => (
+        TilingWindow::new(init, config.value.gaps.clone()).into(),
+        tiling_parent.clone(),
+      ),
+      _ => (
+        NonTilingWindow::new(init, window_state, None).into(),
+        tiling_parent
+          .workspace()
+          .context("No target workspace.")?
+          .into(),
+      ),
+    };
+
+  attach_container(&window.clone().into(), &target_parent, None)?;
+
+  // The window may be on another monitor than the one it's restored to.
+  if nearest_monitor.has_dpi_difference(&window.clone().into())? {
+    window.set_has_pending_dpi_adjustment(true);
+  }
+
+  Ok(Some(window))
 }
 
 /// Checks if a window is manageable and retrieves its native properties.

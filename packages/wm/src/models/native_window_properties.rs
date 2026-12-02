@@ -17,6 +17,15 @@ pub struct NativeWindowProperties {
   #[cfg(target_os = "windows")]
   pub shadow_borders: RectDelta,
 
+  /// The window's process ID and the time its process started, which
+  /// together name the process. `None` if they couldn't be read.
+  ///
+  /// A saved layout names its windows by handle and by this, so that a
+  /// handle Windows has since given to another window isn't mistaken for
+  /// the one that was saved.
+  #[cfg(target_os = "windows")]
+  pub process_identity: Option<(u32, u64)>,
+
   /// When the WM read these properties, which is when it decided whether
   /// to manage the window. Used to tell an application placing its own
   /// window as it starts up from the user moving it later.
@@ -41,6 +50,8 @@ impl TryFrom<&NativeWindow> for NativeWindowProperties {
       is_resizable: native_window.is_resizable(),
       #[cfg(target_os = "windows")]
       shadow_borders: native_window.shadow_borders()?,
+      #[cfg(target_os = "windows")]
+      process_identity: native_window.process_identity().ok(),
       read_at: Instant::now(),
     })
   }

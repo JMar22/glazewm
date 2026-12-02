@@ -5,6 +5,7 @@ mod platform_sync;
 mod reconcile_focus;
 mod reconcile_taskbar;
 mod reload_config;
+mod restore_layout;
 mod shell_exec;
 mod toggle_pause;
 
@@ -15,5 +16,6 @@ pub use platform_sync::*;
 pub use reconcile_focus::*;
 pub use reconcile_taskbar::*;
 pub use reload_config::*;
+pub use restore_layout::*;
 pub use shell_exec::*;
 pub use toggle_pause::*;

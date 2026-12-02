@@ -41,6 +41,7 @@ mod events;
 mod ipc_server;
 mod models;
 mod pending_sync;
+mod saved_layout;
 mod sys_tray;
 mod traits;
 mod user_config;

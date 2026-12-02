@@ -74,6 +74,7 @@ pub fn platform_sync(
   }
 
   state.pending_sync.clear();
+  state.save_layout();
 
   Ok(())
 }

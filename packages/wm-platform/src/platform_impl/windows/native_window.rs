@@ -5,7 +5,7 @@ use tracing::warn;
 use windows::{
   core::PWSTR,
   Win32::{
-    Foundation::{CloseHandle, BOOL, HWND, LPARAM, POINT, RECT},
+    Foundation::{CloseHandle, BOOL, FILETIME, HWND, LPARAM, POINT, RECT},
     Graphics::Dwm::{
       DwmGetWindowAttribute, DwmSetWindowAttribute, DWMWA_BORDER_COLOR,
       DWMWA_CLOAKED, DWMWA_COLOR_NONE, DWMWA_EXTENDED_FRAME_BOUNDS,
@@ -13,8 +13,8 @@ use windows::{
       DWMWCP_ROUND, DWMWCP_ROUNDSMALL,
     },
     System::Threading::{
-      OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-      PROCESS_QUERY_LIMITED_INFORMATION,
+      GetProcessTimes, OpenProcess, QueryFullProcessImageNameW,
+      PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::{
       Input::KeyboardAndMouse::{
@@ -126,6 +126,52 @@ impl NativeWindow {
       .ok_or_else(|| {
         crate::Error::Platform("Failed to parse process name.".to_string())
       })
+  }
+
+  /// Implements [`NativeWindowWindowsExt::process_identity`].
+  ///
+  /// [`NativeWindowWindowsExt::process_identity`]: crate::NativeWindowWindowsExt::process_identity
+  pub(crate) fn process_identity(&self) -> crate::Result<(u32, u64)> {
+    let mut process_id = 0u32;
+    unsafe {
+      GetWindowThreadProcessId(self.hwnd(), Some(&raw mut process_id));
+    }
+
+    // A window that no longer exists has no process.
+    if process_id == 0 {
+      return Err(crate::Error::Platform(
+        "Window has no process.".to_string(),
+      ));
+    }
+
+    let process_handle = unsafe {
+      OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id)
+    }?;
+
+    let mut creation_time = FILETIME::default();
+    let mut exit_time = FILETIME::default();
+    let mut kernel_time = FILETIME::default();
+    let mut user_time = FILETIME::default();
+
+    unsafe {
+      let query_res = GetProcessTimes(
+        process_handle,
+        &raw mut creation_time,
+        &raw mut exit_time,
+        &raw mut kernel_time,
+        &raw mut user_time,
+      );
+
+      // Always close the process handle regardless of the query result.
+      CloseHandle(process_handle)?;
+
+      query_res
+    }?;
+
+    let start_time = (u64::from(creation_time.dwHighDateTime) << 32)
+      | u64::from(creation_time.dwLowDateTime);
+
+    Ok((process_id, start_time))
   }
 
   /// Implements [`NativeWindow::frame`].
