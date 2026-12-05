@@ -442,6 +442,21 @@ fn fills_monitor(frame: &Rect, bounds: &Rect) -> bool {
   frame.contains_rect(&bounds.inset(1))
 }
 
+/// Gets whether a rect has room for a window.
+///
+/// A window an application shows before sizing it is managed with a frame
+/// of nothing, and floats at a placement of nothing. The WM's move there
+/// is asynchronous, so it lands only once the application handles window
+/// messages again. An 800x600 game that stopped handling them for about a
+/// second while it loaded had sized its window over the whole monitor by
+/// then. The late move shrank the window, which took it out of the
+/// fullscreen the WM had adopted it into, and it ended up floating at
+/// 800x600. A window placed with no area is left at its own frame.
+#[cfg(any(test, target_os = "windows"))]
+fn has_area(rect: &Rect) -> bool {
+  rect.width() > 0 && rect.height() > 0
+}
+
 /// Gets whether a window is one the WM should leave where it is: it is in
 /// a fullscreen state and has already taken its whole monitor.
 #[cfg(target_os = "windows")]
@@ -697,7 +712,8 @@ fn reposition_window(
         WS_MAXIMIZEBOX,
       };
 
-      let keeps_own_frame = keeps_own_fullscreen_frame(window);
+      let keeps_own_frame =
+        keeps_own_fullscreen_frame(window) || !has_area(&rect);
 
       // Restore window if it's minimized/maximized and shouldn't be. This
       // is needed to be able to move and resize it.
@@ -977,8 +993,8 @@ mod tests {
   use wm_platform::Rect;
 
   use super::{
-    covers_taskbar, covers_working_area, fills_monitor, is_on_monitor,
-    redraw_sort_key, should_sync_taskbar_visibility,
+    covers_taskbar, covers_working_area, fills_monitor, has_area,
+    is_on_monitor, redraw_sort_key, should_sync_taskbar_visibility,
   };
 
   #[test]
@@ -1134,6 +1150,18 @@ mod tests {
         "frame past the monitor's bounds: {bounds:?}",
       );
     }
+  }
+
+  #[test]
+  fn a_placement_of_nothing_has_no_area() {
+    // Where a window shown at 0x0 floats, centered on a 2880x1800
+    // workspace.
+    assert!(!has_area(&Rect::from_xy(1440, 900, 0, 0)));
+    assert!(!has_area(&Rect::from_xy(0, 0, 800, 0)));
+    assert!(!has_area(&Rect::from_xy(0, 0, 0, 600)));
+
+    assert!(has_area(&Rect::from_xy(0, 0, 800, 600)));
+    assert!(has_area(&Rect::from_xy(1440, 900, 1, 1)));
   }
 
   #[test]
