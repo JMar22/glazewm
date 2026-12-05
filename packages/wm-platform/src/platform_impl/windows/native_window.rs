@@ -17,6 +17,7 @@ use windows::{
       PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
     },
     UI::{
+      HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
       Input::KeyboardAndMouse::{
         GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_MOUSE,
         MOUSEINPUT, VK_MENU,
@@ -31,13 +32,15 @@ use windows::{
         SetWindowPos, ShowWindowAsync, WindowFromPoint, GA_ROOT,
         GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, GW_OWNER, HWND_NOTOPMOST,
         HWND_TOP, HWND_TOPMOST, LAYERED_WINDOW_ATTRIBUTES_FLAGS,
-        LWA_ALPHA, LWA_COLORKEY, SET_WINDOW_POS_FLAGS, SWP_ASYNCWINDOWPOS,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE,
-        SWP_NOOWNERZORDER, SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER,
-        SWP_SHOWWINDOW, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE,
-        SW_SHOWNA, WINDOWPLACEMENT, WINDOW_EX_STYLE, WINDOW_STYLE,
-        WM_CLOSE, WPF_ASYNCWINDOWPLACEMENT, WS_DLGFRAME, WS_EX_LAYERED,
-        WS_THICKFRAME,
+        LWA_ALPHA, LWA_COLORKEY, SET_WINDOW_POS_FLAGS, SM_CXFIXEDFRAME,
+        SM_CXPADDEDBORDER, SM_CXSIZEFRAME, SM_CYFIXEDFRAME,
+        SM_CYSIZEFRAME, SWP_ASYNCWINDOWPOS, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOCOPYBITS, SWP_NOMOVE, SWP_NOOWNERZORDER,
+        SWP_NOSENDCHANGING, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+        SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOWNA,
+        SYSTEM_METRICS_INDEX, WINDOWPLACEMENT, WINDOW_EX_STYLE,
+        WINDOW_STYLE, WM_CLOSE, WPF_ASYNCWINDOWPLACEMENT, WS_DLGFRAME,
+        WS_EX_LAYERED, WS_THICKFRAME,
       },
     },
   },
@@ -428,6 +431,60 @@ impl NativeWindow {
       LengthValue::from_px(frame_pos.top - border_pos.top),
       LengthValue::from_px(border_pos.right - frame_pos.right),
       LengthValue::from_px(border_pos.bottom - frame_pos.bottom),
+    ))
+  }
+
+  /// Implements [`NativeWindowWindowsExt::maximized_frame`].
+  ///
+  /// Windows overshoots the working area by the window's frame: its
+  /// sizing frame (or fixed frame, for a window that can't be resized)
+  /// plus the padded border. The metrics are read at the window's own
+  /// DPI and scaled to the monitor's, which matches what Windows does for
+  /// a DPI-unaware or system-aware window that it stretches. For a
+  /// per-monitor aware window on that monitor the two DPIs are equal.
+  pub(crate) fn maximized_frame(
+    &self,
+    working_area: &Rect,
+    monitor_dpi: u32,
+  ) -> crate::Result<Rect> {
+    // SAFETY: `GetDpiForWindow` takes the handle by value and returns 0
+    // for a handle that is no longer valid.
+    let window_dpi = unsafe { GetDpiForWindow(self.hwnd()) };
+
+    if window_dpi == 0 {
+      return Err(crate::Error::WindowNotFound);
+    }
+
+    let (frame_x, frame_y) = if self.has_window_style(WS_THICKFRAME) {
+      (SM_CXSIZEFRAME, SM_CYSIZEFRAME)
+    } else {
+      (SM_CXFIXEDFRAME, SM_CYFIXEDFRAME)
+    };
+
+    let metric = |index: SYSTEM_METRICS_INDEX| {
+      // SAFETY: `GetSystemMetricsForDpi` takes no pointers.
+      unsafe { GetSystemMetricsForDpi(index, window_dpi) }
+    };
+
+    let padded_border = metric(SM_CXPADDEDBORDER);
+
+    let border_x = scale_to_dpi(
+      metric(frame_x) + padded_border,
+      window_dpi,
+      monitor_dpi,
+    )?;
+
+    let border_y = scale_to_dpi(
+      metric(frame_y) + padded_border,
+      window_dpi,
+      monitor_dpi,
+    )?;
+
+    Ok(Rect::from_ltrb(
+      working_area.left - border_x,
+      working_area.top - border_y,
+      working_area.right + border_x,
+      working_area.bottom + border_y,
     ))
   }
 
@@ -910,4 +967,38 @@ fn desktop_window() -> NativeWindow {
   };
 
   NativeWindow::new(handle.0)
+}
+
+/// Scales a length in pixels from one DPI to another, rounding to the
+/// nearest pixel.
+fn scale_to_dpi(
+  length: i32,
+  from_dpi: u32,
+  to_dpi: u32,
+) -> crate::Result<i32> {
+  let from_dpi = i64::from(from_dpi);
+  let scaled =
+    (i64::from(length) * i64::from(to_dpi) + from_dpi / 2) / from_dpi;
+
+  Ok(i32::try_from(scaled)?)
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn scale_to_dpi_keeps_a_length_at_its_own_dpi() {
+    assert_eq!(scale_to_dpi(13, 192, 192).ok(), Some(13));
+  }
+
+  #[test]
+  fn scale_to_dpi_stretches_a_length_like_windows_does() {
+    // A DPI-unaware window's 8px frame on a 200% monitor.
+    assert_eq!(scale_to_dpi(8, 96, 192).ok(), Some(16));
+    // 150%, where the result is whole.
+    assert_eq!(scale_to_dpi(8, 96, 144).ok(), Some(12));
+    // 125%, where it rounds to the nearest pixel.
+    assert_eq!(scale_to_dpi(9, 96, 120).ok(), Some(11));
+  }
 }

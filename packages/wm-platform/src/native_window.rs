@@ -98,6 +98,27 @@ pub trait NativeWindowWindowsExt {
   /// This method is only available on Windows.
   fn shadow_borders(&self) -> crate::Result<RectDelta>;
 
+  /// Gets the frame Windows gives the window when it maximizes it over
+  /// the given working area, as `GetWindowRect` would report it.
+  ///
+  /// That is the working area grown on every side by the window's resize
+  /// border, sized for `monitor_dpi`, the DPI of the monitor that owns the
+  /// working area.
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the window's DPI can't be read, e.g. because the
+  /// window no longer exists.
+  ///
+  /// # Platform-specific
+  ///
+  /// This method is only available on Windows.
+  fn maximized_frame(
+    &self,
+    working_area: &Rect,
+    monitor_dpi: u32,
+  ) -> crate::Result<Rect>;
+
   /// Whether the window has an owner window.
   ///
   /// # Platform-specific
@@ -362,6 +383,14 @@ impl NativeWindowWindowsExt for NativeWindow {
 
   fn shadow_borders(&self) -> crate::Result<RectDelta> {
     self.inner.shadow_borders()
+  }
+
+  fn maximized_frame(
+    &self,
+    working_area: &Rect,
+    monitor_dpi: u32,
+  ) -> crate::Result<Rect> {
+    self.inner.maximized_frame(working_area, monitor_dpi)
   }
 
   fn has_owner_window(&self) -> bool {

@@ -478,7 +478,9 @@ fn is_on_monitor(frame: &Rect, bounds: &Rect) -> bool {
 /// drawing its content moved 5px left inside the maximized frame on every
 /// redraw, so once as its workspace was shown and again as it was hidden,
 /// until the window was restored and maximized again. The rect is still
-/// applied to a window that has to move to another monitor.
+/// applied to a window that has to move to another monitor, and a frame
+/// left short of the working area is refitted (see
+/// [`stale_maximized_frame`]).
 #[cfg(target_os = "windows")]
 fn is_on_monitor_of(window: &WindowContainer) -> bool {
   window.monitor().is_some_and(|monitor| {
@@ -487,6 +489,74 @@ fn is_on_monitor_of(window: &WindowContainer) -> bool {
       &monitor.native_properties().bounds,
     )
   })
+}
+
+/// Gets whether a frame reaches every edge of a monitor's working area,
+/// as a maximized frame does.
+#[cfg(any(test, target_os = "windows"))]
+fn covers_working_area(frame: &Rect, working_area: &Rect) -> bool {
+  // Inset so that a frame matching the working area exactly still counts.
+  frame.contains_rect(&working_area.inset(1))
+}
+
+/// Gets where to put a window that was already maximized when its redraw
+/// began, if its frame has fallen short of its monitor's working area.
+///
+/// Returns the frame Windows gives the window when it maximizes it there,
+/// or `None` when the frame still covers the working area and so is left
+/// where it is (see [`is_on_monitor_of`]).
+///
+/// A maximized window keeps its frame when the monitor's resolution
+/// changes, unless something moves it. A game that switches the display
+/// to 800x600 and back, on every launch and every alt-tab, shows this.
+/// While the mode is small, windows are fitted to it: measured on windows
+/// maximized on a 2880x1800 monitor, they ended up 826x586, the frame of
+/// a window maximized over the 800x560 working area. When the mode was
+/// restored, some applications fitted themselves back and Windows fitted
+/// some visible windows back, but windows cloaked on hidden workspaces,
+/// and in some runs visible ones too, stayed small. Such a window's frame
+/// still centers on its monitor, so [`is_on_monitor_of`] alone left it
+/// there, and toggling it out of fullscreen and back was the only way
+/// out.
+///
+/// The frame is read from the window itself, not from the cached
+/// properties, since a resize made while it was cloaked need not have
+/// reached the cache. Maximizing again would also refit it, but
+/// `SW_MAXIMIZE` does nothing to a window that is already maximized, and
+/// restoring first activates the window, which made the WM follow it to
+/// its hidden workspace. Placing the frame directly does neither.
+#[cfg(target_os = "windows")]
+fn stale_maximized_frame(
+  window: &WindowContainer,
+  was_maximized: bool,
+) -> anyhow::Result<Option<Rect>> {
+  // A window maximized just now is still on its way there.
+  if !was_maximized {
+    return Ok(None);
+  }
+
+  let monitor = window.monitor().context("No monitor.")?;
+  let monitor_properties = monitor.native_properties();
+
+  let frame = window
+    .native()
+    .frame()
+    .unwrap_or_else(|_| window.native_properties().frame);
+
+  if covers_working_area(&frame, &monitor_properties.working_area) {
+    return Ok(None);
+  }
+
+  tracing::info!(
+    "Refitting maximized window short of its working area: {window}"
+  );
+
+  let maximized_frame = window.native().maximized_frame(
+    &monitor_properties.working_area,
+    monitor_properties.dpi,
+  )?;
+
+  Ok(Some(maximized_frame))
 }
 
 /// Gets whether a window is on screen and drawn over its monitor's
@@ -674,17 +744,13 @@ fn reposition_window(
           if fullscreen.maximized
             && window.native().has_window_style(WS_MAXIMIZEBOX) =>
         {
-          // Maximizing a window that is drawing over the whole monitor on
-          // its own terms would take it back out of that.
-          if !keeps_own_frame && !window.native().is_maximized() {
-            window.native().maximize()?;
-          }
-
-          if is_on_monitor_of(window) {
-            swp_flags |= SWP_NOMOVE | SWP_NOSIZE;
-          }
-
-          window.native().set_window_pos(z_order, &rect, swp_flags)?;
+          reposition_maximized_window(
+            window,
+            z_order,
+            &rect,
+            swp_flags,
+            keeps_own_frame,
+          )?;
         }
         _ => {
           if !keeps_own_frame {
@@ -713,6 +779,51 @@ fn reposition_window(
       }
     }
   }
+
+  Ok(())
+}
+
+/// Repositions a window held in a maximized fullscreen.
+///
+/// `rect` is the WM's rect for the window, applied only when the window
+/// has to move to its monitor. Otherwise the window keeps the frame
+/// Windows maximized it to, refitted if it has fallen short of the
+/// working area, and only its z-order is set.
+#[cfg(target_os = "windows")]
+fn reposition_maximized_window(
+  window: &WindowContainer,
+  z_order: &WindowZOrder,
+  rect: &Rect,
+  mut swp_flags: wm_platform::SET_WINDOW_POS_FLAGS,
+  keeps_own_frame: bool,
+) -> anyhow::Result<()> {
+  use wm_platform::{SWP_NOMOVE, SWP_NOSIZE};
+
+  let was_maximized = window.native().is_maximized();
+
+  // Maximizing a window that is drawing over the whole monitor on its own
+  // terms would take it back out of that.
+  if !keeps_own_frame && !was_maximized {
+    window.native().maximize()?;
+  }
+
+  let maximized_frame = if is_on_monitor_of(window) {
+    let maximized_frame = stale_maximized_frame(window, was_maximized)?;
+
+    if maximized_frame.is_none() {
+      swp_flags |= SWP_NOMOVE | SWP_NOSIZE;
+    }
+
+    maximized_frame
+  } else {
+    None
+  };
+
+  window.native().set_window_pos(
+    z_order,
+    maximized_frame.as_ref().unwrap_or(rect),
+    swp_flags,
+  )?;
 
   Ok(())
 }
@@ -866,8 +977,8 @@ mod tests {
   use wm_platform::Rect;
 
   use super::{
-    covers_taskbar, fills_monitor, is_on_monitor, redraw_sort_key,
-    should_sync_taskbar_visibility,
+    covers_taskbar, covers_working_area, fills_monitor, is_on_monitor,
+    redraw_sort_key, should_sync_taskbar_visibility,
   };
 
   #[test]
@@ -1086,6 +1197,71 @@ mod tests {
       assert!(
         !is_on_monitor(&maximized_frame(&elsewhere), &bounds),
         "frame maximized beside {bounds:?}",
+      );
+    }
+  }
+
+  #[test]
+  fn a_maximized_frame_covers_the_working_area() {
+    for (bounds, working_area) in monitors() {
+      // As `GetWindowRect` reports it, past the working area by the
+      // resize border, and as the visible frame, which matches it.
+      assert!(
+        covers_working_area(
+          &maximized_frame(&working_area),
+          &working_area
+        ),
+        "maximized frame on {bounds:?}",
+      );
+
+      assert!(
+        covers_working_area(&working_area, &working_area),
+        "frame filling the working area of {bounds:?}",
+      );
+
+      // A window in its own fullscreen covers it as well.
+      assert!(
+        covers_working_area(&bounds, &working_area),
+        "frame at the monitor's bounds: {bounds:?}",
+      );
+    }
+  }
+
+  #[test]
+  fn a_frame_maximized_for_a_smaller_display_mode_is_refitted() {
+    for (bounds, working_area) in monitors() {
+      // Maximized while the monitor ran at 800x600 with a 40px strip
+      // along the bottom: still centered on the monitor once its mode is
+      // restored, which is why the center check alone kept it.
+      let small_working_area = Rect::from_ltrb(
+        bounds.left,
+        bounds.top,
+        bounds.left + 800,
+        bounds.top + 560,
+      );
+      let stale_frame = maximized_frame(&small_working_area);
+
+      assert!(
+        is_on_monitor(&stale_frame, &bounds),
+        "stale frame on {bounds:?}",
+      );
+
+      assert!(
+        !covers_working_area(&stale_frame, &working_area),
+        "stale frame on {bounds:?}",
+      );
+
+      // One edge short is enough.
+      let short_of_bottom = Rect::from_ltrb(
+        working_area.left,
+        working_area.top,
+        working_area.right,
+        working_area.bottom - 2,
+      );
+
+      assert!(
+        !covers_working_area(&short_of_bottom, &working_area),
+        "frame short of the bottom of {bounds:?}",
       );
     }
   }
