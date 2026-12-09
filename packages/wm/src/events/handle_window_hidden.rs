@@ -37,7 +37,7 @@ pub fn handle_window_hidden(
         window.display_state(),
         DisplayState::Hiding | DisplayState::Hidden
       ) {
-        state.windows_left_cloaked.insert(window.native().id());
+        state.windows_left_cloaked.insert(window.native().id(), 0);
       }
 
       unmanage_window(&window, state)?;

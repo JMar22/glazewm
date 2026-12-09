@@ -30,6 +30,7 @@ use crate::{
   commands::general::{
     reconcile_stranded_focus, reconcile_stranded_taskbar,
   },
+  events::{has_leftover_cloaks_to_retry, LEFTOVER_CLOAK_RETRY_INTERVAL},
   ipc_server::IpcServer,
   sys_tray::SystemTray,
   user_config::UserConfig,
@@ -231,6 +232,10 @@ async fn run_event_loop(
         reconcile_stranded_taskbar(&wm.state);
         Ok(())
       },
+      _ = timers.leftover_cloaks.tick(),
+        if has_leftover_cloaks_to_retry(&wm.state) => {
+        wm.retry_leftover_cloaks(config)
+      },
       _ = timers.cleanup.tick() => {
         if wm.state.is_paused {
           Ok(())
@@ -320,6 +325,11 @@ struct Timers {
   /// since the desktop is unusable until it resolves.
   focus_reconcile: tokio::time::Interval,
 
+  /// Retries a cloak the WM left on a window that could not come off when
+  /// the window was shown again. Polled only while one is due, so it costs
+  /// nothing otherwise.
+  leftover_cloaks: tokio::time::Interval,
+
   /// Puts the taskbar back behind a fullscreen window after something
   /// raises it. Kept short because the taskbar is drawn over the window
   /// until it fires, and the check costs nothing while no window is
@@ -332,6 +342,7 @@ impl Timers {
     Self {
       cleanup: interval(Duration::from_secs(5)),
       focus_reconcile: interval(Duration::from_secs(1)),
+      leftover_cloaks: interval(LEFTOVER_CLOAK_RETRY_INTERVAL),
       taskbar_reconcile: interval(Duration::from_millis(500)),
     }
   }

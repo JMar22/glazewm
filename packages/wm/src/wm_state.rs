@@ -1,5 +1,5 @@
 #[cfg(target_os = "windows")]
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use anyhow::Context;
@@ -100,12 +100,13 @@ pub struct WmState {
   pub windows_marked_fullscreen: HashSet<WindowId>,
 
   /// Windows the WM unmanaged while its cloak was still on them, because
-  /// their application had hidden them.
+  /// their application had hidden them, each with how many times taking
+  /// the cloak off has failed since the window was shown again.
   ///
   /// The cloak can only come off once the window is shown again, and
-  /// nothing but this set says the cloak is the WM's own.
+  /// nothing but this map says the cloak is the WM's own.
   #[cfg(target_os = "windows")]
-  pub windows_left_cloaked: HashSet<WindowId>,
+  pub windows_left_cloaked: HashMap<WindowId, u32>,
 
   /// The layout as last saved, to skip saving it again unchanged.
   saved_layout_json: Option<String>,
@@ -144,7 +145,7 @@ impl WmState {
       #[cfg(target_os = "windows")]
       windows_marked_fullscreen: HashSet::new(),
       #[cfg(target_os = "windows")]
-      windows_left_cloaked: HashSet::new(),
+      windows_left_cloaked: HashMap::new(),
       saved_layout_json: None,
       has_initialized: false,
       event_tx,

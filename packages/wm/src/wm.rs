@@ -40,7 +40,7 @@ use crate::{
     handle_window_destroyed, handle_window_focused, handle_window_hidden,
     handle_window_minimize_ended, handle_window_minimized,
     handle_window_moved_or_resized, handle_window_shown,
-    handle_window_title_changed,
+    handle_window_title_changed, retry_leftover_cloaks,
   },
   ipc_server::IpcServer,
   models::{Container, WindowContainer, WorkspaceTarget},
@@ -152,6 +152,29 @@ impl WindowManager {
     }?;
 
     if !state.is_paused && state.pending_sync.has_changes() {
+      platform_sync(state, config)?;
+    }
+
+    Ok(())
+  }
+
+  /// Retries the leftover cloaks that failed to come off when their
+  /// windows were shown again, then syncs what that changed, as
+  /// [`Self::process_event`] does for a window event.
+  #[cfg(target_os = "windows")]
+  pub fn retry_leftover_cloaks(
+    &mut self,
+    config: &mut UserConfig,
+  ) -> anyhow::Result<()> {
+    let state = &mut self.state;
+
+    if state.is_paused {
+      return Ok(());
+    }
+
+    retry_leftover_cloaks(state, config)?;
+
+    if state.pending_sync.has_changes() {
       platform_sync(state, config)?;
     }
 
