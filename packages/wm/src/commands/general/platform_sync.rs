@@ -654,6 +654,40 @@ fn should_sync_taskbar_visibility(
     && (!is_visible || *display_state == DisplayState::Showing)
 }
 
+/// Removes a hidden window's taskbar tab again, as each redraw of the
+/// window does, for a change to the window that brings the tab back with
+/// no redraw to follow.
+#[cfg(target_os = "windows")]
+pub fn remove_hidden_taskbar_tab(
+  window: &WindowContainer,
+  config: &UserConfig,
+) {
+  if should_remove_hidden_taskbar_tab(
+    &config.value.general.hide_method,
+    config.value.general.taskbar_windows,
+    &window.display_state(),
+  ) {
+    if let Err(err) = window.native().set_taskbar_visibility(false) {
+      tracing::warn!("Failed to remove taskbar tab: {}", err);
+    }
+  }
+}
+
+#[cfg(any(test, target_os = "windows"))]
+fn should_remove_hidden_taskbar_tab(
+  hide_method: &HideMethod,
+  taskbar_windows: TaskbarWindows,
+  display_state: &DisplayState,
+) -> bool {
+  matches!(display_state, DisplayState::Hiding | DisplayState::Hidden)
+    && should_sync_taskbar_visibility(
+      hide_method,
+      taskbar_windows,
+      display_state,
+      false,
+    )
+}
+
 fn reposition_window(
   window: &WindowContainer,
   hide_corner: HideCorner,
@@ -994,7 +1028,8 @@ mod tests {
 
   use super::{
     covers_taskbar, covers_working_area, fills_monitor, has_area,
-    is_on_monitor, redraw_sort_key, should_sync_taskbar_visibility,
+    is_on_monitor, redraw_sort_key, should_remove_hidden_taskbar_tab,
+    should_sync_taskbar_visibility,
   };
 
   #[test]
@@ -1339,6 +1374,34 @@ mod tests {
       TaskbarWindows::ShownWorkspaces,
       &DisplayState::Hidden,
       false,
+    ));
+  }
+
+  #[test]
+  fn removes_the_taskbar_tab_again_only_for_hidden_windows() {
+    for display_state in [DisplayState::Hiding, DisplayState::Hidden] {
+      assert!(should_remove_hidden_taskbar_tab(
+        &HideMethod::Cloak,
+        TaskbarWindows::ShownWorkspaces,
+        &display_state,
+      ));
+    }
+    for display_state in [DisplayState::Showing, DisplayState::Shown] {
+      assert!(!should_remove_hidden_taskbar_tab(
+        &HideMethod::Cloak,
+        TaskbarWindows::ShownWorkspaces,
+        &display_state,
+      ));
+    }
+    assert!(!should_remove_hidden_taskbar_tab(
+      &HideMethod::Cloak,
+      TaskbarWindows::All,
+      &DisplayState::Hidden,
+    ));
+    assert!(!should_remove_hidden_taskbar_tab(
+      &HideMethod::Hide,
+      TaskbarWindows::ShownWorkspaces,
+      &DisplayState::Hidden,
     ));
   }
 }
