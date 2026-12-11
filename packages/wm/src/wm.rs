@@ -345,13 +345,14 @@ impl WindowManager {
   ) -> anyhow::Result<()> {
     match target {
       InvokeFocusCommand::Direction(direction) => {
-        focus_in_direction(subject_container, direction, state)
+        focus_in_direction(subject_container, direction, state, config)
       }
       InvokeFocusCommand::NextWindow => {
         focus_window_in_cycle(
           subject_container,
           FocusCycleDirection::Next,
           state,
+          config,
         );
         Ok(())
       }
@@ -360,6 +361,7 @@ impl WindowManager {
           subject_container,
           FocusCycleDirection::Previous,
           state,
+          config,
         );
         Ok(())
       }

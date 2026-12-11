@@ -3,11 +3,12 @@ use wm_common::{TilingDirection, WindowState};
 use wm_platform::Direction;
 
 use super::{
-  set_focused_descendant, window_cycle_target, FocusCycleDirection,
+  focus_restoring_minimized, window_cycle_target, FocusCycleDirection,
 };
 use crate::{
   models::{Container, TilingContainer},
   traits::{CommonGetters, TilingDirectionGetters, WindowGetters},
+  user_config::UserConfig,
   wm_state::WmState,
 };
 
@@ -15,6 +16,7 @@ pub fn focus_in_direction(
   origin_container: &Container,
   direction: &Direction,
   state: &mut WmState,
+  config: &UserConfig,
 ) -> anyhow::Result<()> {
   let focus_target = match origin_container {
     Container::TilingWindow(_) => {
@@ -30,7 +32,10 @@ pub fn focus_in_direction(
         WindowState::Floating(_) => {
           floating_focus_target(origin_container, direction)
         }
-        WindowState::Fullscreen(_) => {
+        // A minimized window has no position to move from, so it cycles
+        // like a fullscreen one. Focus is left on one once every window
+        // on the workspace is minimized, as after "Show desktop".
+        WindowState::Fullscreen(_) | WindowState::Minimized => {
           let cycle_direction = match direction {
             Direction::Left | Direction::Up => {
               FocusCycleDirection::Previous
@@ -40,15 +45,20 @@ pub fn focus_in_direction(
             }
           };
 
-          window_cycle_target(origin_container, cycle_direction)
-            .map_or_else(
-              || {
-                workspace_focus_target(origin_container, direction, state)
-              },
-              |container| Ok(Some(container)),
-            )?
+          let restore_state =
+            WindowState::default_from_config(&config.value);
+
+          window_cycle_target(
+            origin_container,
+            cycle_direction,
+            &restore_state,
+          )
+          .map_or_else(
+            || workspace_focus_target(origin_container, direction, state),
+            |container| Ok(Some(container)),
+          )?
         }
-        _ => None,
+        WindowState::Tiling => None,
       }
     }
     Container::Workspace(_) => {
@@ -59,8 +69,7 @@ pub fn focus_in_direction(
 
   // Set focus to the target container.
   if let Some(focus_target) = focus_target {
-    set_focused_descendant(&focus_target, None);
-    state.pending_sync.queue_focus_change().queue_cursor_jump();
+    focus_restoring_minimized(&focus_target, state);
   }
 
   Ok(())

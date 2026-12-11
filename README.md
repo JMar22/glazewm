@@ -382,6 +382,8 @@ Place this rule after any existing `ignore` rules so bars, widgets, and other in
 
 When multiple fullscreen windows are open in the same workspace, directional focus cycles through them. Left/up focus the previous fullscreen window, while right/down focus the next. The default `alt+hjkl` bindings therefore work without any additional config.
 
+Minimized windows take part in the cycle as the state they return to, and the one focus lands on is restored, as alt-tab would. So after "Show desktop" minimizes every window, the same keys bring the workspace's windows back one at a time; a lone minimized window is restored by itself.
+
 You can also bind linear window cycling explicitly. These commands cycle through windows with the same state as the focused window:
 
 ```yaml
