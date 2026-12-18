@@ -51,6 +51,19 @@ impl InterceptedKeypresses {
     keys.insert(key);
   }
 
+  /// Forgets a trigger key that is pressed again.
+  ///
+  /// The release of an earlier keypress may have gone to an elevated
+  /// window, where the keyboard hook can't see it.
+  fn forget(&self, key: Key) {
+    let Ok(mut keys) = self.0.lock() else {
+      tracing::error!("Failed to acquire lock on intercepted keypresses.");
+      return;
+    };
+
+    keys.remove(&key);
+  }
+
   /// Returns whether a key release belongs to an intercepted keypress.
   fn intercept_release(&self, key: Key, is_keypress: bool) -> bool {
     if is_keypress {
@@ -120,6 +133,10 @@ pub struct KeybindingListener {
 
   /// The underlying keyboard hook used to listen for key events.
   keyboard_hook: platform_impl::KeyboardHook,
+
+  /// The same keybindings as system hotkeys, for the keypresses that the
+  /// keyboard hook doesn't get to see.
+  hotkey_listener: platform_impl::HotkeyListener,
 }
 
 impl KeybindingListener {
@@ -128,7 +145,7 @@ impl KeybindingListener {
   /// # Errors
   ///
   /// Returns an error if the keyboard hook can't be installed on the event
-  /// loop thread.
+  /// loop thread, or if the hotkeys can't be posted to it.
   pub fn new(
     keybindings: &[Keybinding],
     dispatcher: &Dispatcher,
@@ -140,18 +157,34 @@ impl KeybindingListener {
 
     let enabled = Arc::new(AtomicBool::new(true));
 
+    let intercepted_keypresses =
+      Arc::new(InterceptedKeypresses::default());
+
     let keyboard_hook = Self::create_keyboard_hook(
       keybinding_map.clone(),
       enabled.clone(),
-      event_tx,
+      intercepted_keypresses.clone(),
+      event_tx.clone(),
       dispatcher,
     )?;
+
+    let hotkey_listener = platform_impl::HotkeyListener::new(
+      move |keybinding| {
+        // The key is released after the action, by when the focus may be
+        // in a window whose keys the hook does see.
+        intercepted_keypresses.record(*keybinding.trigger_key());
+        let _ = event_tx.send(KeybindingEvent(keybinding));
+      },
+      dispatcher,
+    )?;
+    hotkey_listener.update(keybindings)?;
 
     Ok(Self {
       event_rx,
       keybinding_map,
       enabled,
       keyboard_hook,
+      hotkey_listener,
     })
   }
 
@@ -164,43 +197,84 @@ impl KeybindingListener {
 
   /// Updates the keybindings for the keybinding listener.
   ///
+  /// # Errors
+  ///
+  /// Returns an error if the hotkeys can't be posted to the event loop
+  /// thread.
+  ///
   /// # Panics
   ///
   /// If the internal mutex is poisoned.
-  pub fn update(&self, keybindings: &[Keybinding]) {
+  pub fn update(&self, keybindings: &[Keybinding]) -> crate::Result<()> {
     *self.keybinding_map.lock().unwrap() =
       Self::create_keybinding_map(keybindings);
+
+    self.sync_hotkeys()
   }
 
   /// Enables or disables the keybinding listener.
-  pub fn enable(&mut self, enabled: bool) {
+  ///
+  /// # Errors
+  ///
+  /// Returns an error if the hotkeys can't be posted to the event loop
+  /// thread.
+  ///
+  /// # Panics
+  ///
+  /// If the internal mutex is poisoned.
+  pub fn enable(&mut self, enabled: bool) -> crate::Result<()> {
     self.enabled.store(enabled, Ordering::Relaxed);
+    self.sync_hotkeys()
+  }
+
+  /// Registers the current keybindings as hotkeys, or none while disabled.
+  fn sync_hotkeys(&self) -> crate::Result<()> {
+    let keybindings = if self.enabled.load(Ordering::Relaxed) {
+      self
+        .keybinding_map
+        .lock()
+        .unwrap()
+        .values()
+        .flatten()
+        .cloned()
+        .collect::<Vec<_>>()
+    } else {
+      Vec::new()
+    };
+
+    self.hotkey_listener.update(&keybindings)
   }
 
   /// Terminates the keybinding listener.
   ///
   /// # Errors
   ///
-  /// Returns an error if `UnhookWindowsHookEx` fails.
+  /// Returns an error if `UnhookWindowsHookEx` fails, or if the hotkeys'
+  /// removal can't be posted to the event loop thread.
   pub fn terminate(&mut self) -> crate::Result<()> {
-    self.keyboard_hook.terminate()
+    let hotkeys_result = self.hotkey_listener.terminate();
+    self.keyboard_hook.terminate()?;
+    hotkeys_result
   }
 
   /// Creates and starts the keyboard hook with the given callback.
   fn create_keyboard_hook(
     keybinding_map: Arc<Mutex<HashMap<Key, Vec<Keybinding>>>>,
     enabled: Arc<AtomicBool>,
+    intercepted_keypresses: Arc<InterceptedKeypresses>,
     event_tx: mpsc::UnboundedSender<KeybindingEvent>,
     dispatcher: &Dispatcher,
   ) -> crate::Result<platform_impl::KeyboardHook> {
-    let intercepted_keypresses = InterceptedKeypresses::default();
-
     platform_impl::KeyboardHook::new(
       move |event: platform_impl::KeyEvent| -> bool {
         if intercepted_keypresses
           .intercept_release(event.key, event.is_keypress)
         {
           return true;
+        }
+
+        if event.is_keypress {
+          intercepted_keypresses.forget(event.key);
         }
 
         if !enabled.load(Ordering::Relaxed) || !event.is_keypress {
@@ -306,6 +380,18 @@ mod tests {
 
     assert!(!intercepted_keypresses.intercept_release(Key::H, true));
     assert!(intercepted_keypresses.intercept_release(Key::H, false));
+    assert!(!intercepted_keypresses.intercept_release(Key::H, false));
+  }
+
+  #[test]
+  fn passes_release_of_a_later_keypress_after_a_missed_release() {
+    let intercepted_keypresses = InterceptedKeypresses::default();
+
+    // The release went to an elevated window. The next keypress reached
+    // the application, so its release has to as well.
+    intercepted_keypresses.record(Key::H);
+    intercepted_keypresses.forget(Key::H);
+
     assert!(!intercepted_keypresses.intercept_release(Key::H, false));
   }
 

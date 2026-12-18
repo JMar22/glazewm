@@ -397,7 +397,12 @@ fn update_listeners(
       | WmEvent::BindingModesChanged { .. }
       | WmEvent::PauseChanged { .. }
   ) {
-    keybinding_listener.update(&active_keybindings(config, binding_modes));
+    if let Err(err) = keybinding_listener
+      .update(&active_keybindings(config, binding_modes))
+    {
+      tracing::warn!("Failed to update hotkeys: {err}");
+    }
+
     mouse_listener.set_enabled_events(mouse_events(config))?;
   }
 
